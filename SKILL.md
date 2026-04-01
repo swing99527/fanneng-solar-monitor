@@ -377,12 +377,109 @@ Skill 仓库下已提供成熟和高度容错的网络爬虫脚本 `/scripts/col
 1. **Cookie/LocalStorage 凭证保持**：避免每次重新登录。
 2. **极长超时防崩溃**：全局包含 30000ms 的硬等待机制，保证图表渲染。
 3. **Markdown 和 JSON 双输出**：采集结束自动撰写美观报表。
+4. **异常检测**：自动分析逆变器状态，检测离线/告警/数据缺失异常。
+5. **飞书推送**：通过 `--notify-on-anomaly` 在检测到异常时推送飞书卡片通知。
+6. **结构化 JSON 输出**：stdout 输出单行 JSON，方便调度器 / agent 自动解析。
 
-**运行方式：**
+**基础用法：**
 ```bash
 cd scripts/
 node collect.js --phone 手机号 --password 密码 --screenshot
 ```
+
+**异常通知用法：**
+```bash
+# 有异常时推送飞书
+node collect.js --phone 手机号 --password 密码 --notify-on-anomaly
+
+# 模拟运行（只检测不推送）
+node collect.js --phone 手机号 --password 密码 --notify-on-anomaly --dry-run
+
+# 覆盖默认飞书 Webhook 目标
+node collect.js --phone 手机号 --password 密码 --notify-on-anomaly --notify-target=https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+```
+
+### 完整命令行参数
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `--phone, -p` | 登录手机号 | **必填** |
+| `--password, --pwd` | 登录密码 | **必填** |
+| `--headed` | 有头模式运行（调试用） | `false` |
+| `--screenshot, -s` | 采集过程中保存截图 | `false` |
+| `--output, -o` | 输出目录 | `./output` |
+| `--notify-on-anomaly` | 有异常时推送飞书通知 | `false`（不推送） |
+| `--dry-run` | 只输出结果但不实际推送通知 | `false` |
+| `--notify-target=<url>` | 覆盖默认飞书 Webhook URL | `FEISHU_WEBHOOK` 环境变量 |
+
+### 结构化 JSON 输出
+
+脚本执行结束后，**stdout** 固定输出一行 JSON（机器可解析），**stderr** 输出人类可读的采集日志。
+
+**无异常（正常）：**
+```json
+{"status":"ok","anomalies":[],"summary":"no anomaly","timestamp":"2026-04-01T09:00:00+08:00"}
+```
+
+**有异常（需推送）：**
+```json
+{"status":"ok","anomalies":[{"site":"站A","device":"2台逆变器","type":"inverter_offline","summary":"2台逆变器离线（白天）","details":"..."}],"summary":"1 anomaly at 站A","timestamp":"2026-04-01T09:00:00+08:00"}
+```
+
+**脚本执行错误：**
+```json
+{"status":"error","error":"采集失败: HTTP timeout","timestamp":"2026-04-01T09:00:00+08:00"}
+```
+
+### 退出码
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 采集成功（不论是否检出 anomalies） |
+| 非 `0` | 采集/执行错误（登录失败、网络超时等） |
+
+### 异常检测规则
+
+| 异常类型 | 触发条件 | 说明 |
+|---|---|---|
+| `data_missing` | 某电站的光伏监视和逆变器数据均未采集到 | 切换失败或网络超时 |
+| `inverter_alarm` | 逆变器状态汇总中"告警"数量 > 0 | 不分白天/夜间 |
+| `inverter_offline` | **白天**（6:00-20:00）逆变器"离线"数量 > 0 | 夜间离线/停机不报 |
+
+### 推送行为
+
+- **默认**：只采集并分析（不推送）
+- **`--notify-on-anomaly`**：如果 `anomalies` 列表非空，则调用飞书 Webhook 推送卡片消息；若为空则不推送
+- **`--dry-run`**：输出"哪些异常将被推送"的摘要，但不实际发送 HTTP 请求
+- **推送内容**：电站名、设备 ID/数量、异常摘要、建议下一步、时间戳
+
+### 飞书 Webhook 配置
+
+飞书 Webhook URL 优先级：`--notify-target` > `FEISHU_WEBHOOK` 环境变量 > 脚本内 `CONFIG.FEISHU_WEBHOOK`
+
+```bash
+# 方式 1: 环境变量（推荐用于 cron / CI）
+export FEISHU_WEBHOOK="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxx"
+node collect.js --phone xxx --password xxx --notify-on-anomaly
+
+# 方式 2: 命令行参数
+node collect.js --phone xxx --password xxx --notify-on-anomaly \
+  --notify-target="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxx"
+```
+
+### 调度集成示例 (cron)
+
+```bash
+# 每天 9:00 和 15:00 采集，有异常推送飞书
+0 9,15 * * * FEISHU_WEBHOOK="https://open.feishu.cn/open-apis/bot/v2/hook/xxx" \
+  /usr/local/bin/node /path/to/scripts/collect.js \
+  --phone 138xxxx --password xxxx --notify-on-anomaly \
+  >> /var/log/solar-monitor.log 2>&1
+```
+
+> [!TIP]
+> cron 中 `>> logfile 2>&1` 会将 stderr 日志追加到文件，而 stdout JSON 也会被写入同一日志。
+> 如果需要分离，可用: `1>>/var/log/solar-stdout.jsonl 2>>/var/log/solar-stderr.log`
 
 ## 输出模板
 
